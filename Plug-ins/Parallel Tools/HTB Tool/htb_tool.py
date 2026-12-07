@@ -35,8 +35,8 @@ import math
 
 import vs
 
-VERSION = '0.5.2'
-VERSION_DATE = '2026-11-17'
+VERSION = '0.5.4'
+VERSION_DATE = '2026-11-23'
 WEBSITE = 'github.com/itchyNZL/parallel-tools'
 TOOL_FOLDER = 'HTB Tool'
 
@@ -121,6 +121,18 @@ def read_real(recName, objH, field):
     except Exception:
         pass
     return vs.Str2Num(txt)
+
+
+UNLINK_FIELD = 'Unlink'
+
+
+def read_flag(recName, objH, field):
+    # A tick box added after the first releases (so not in REQUIRED): a shell without it
+    # reads as not ticked, and every point stays linked as before
+    try:
+        return read_bool(recName, objH, field)
+    except Exception:
+        return False
 
 
 def read_bool(recName, objH, field):
@@ -385,16 +397,24 @@ def _number_of(recName, h):
 
 
 def others_on_side(recName, mySide, objH, order=False):
-    # (handle, Point_No) of every other object of this plug-in on the same Side. With
-    # order, (handle, Point_No, earlier): earlier = it comes before objH in the drawing's
-    # stacking order, so it is older than objH (a copy or paste goes on top).
+    # (handle, Point_No) of every other object of this plug-in on the same Side and the same
+    # layer (ForEachObject finds them on every layer, so an existing and a proposed layer
+    # would link to each other and share numbers). With order, (handle, Point_No, earlier):
+    # earlier = it comes before objH in the drawing's stacking order, so it is older than
+    # objH (a copy or paste goes on top).
     found = []
     want = side_name(mySide)
     seen = []
+    try:
+        myLayer = vs.GetLayer(objH)
+    except Exception:
+        myLayer = None                      # no layer to go by (a preview): don't filter
 
     def check(h):
         if h == objH:
             seen.append(1)
+            return
+        if myLayer and vs.GetLayer(h) != myLayer:
             return
         if side_name(read_str(recName, h, 'Side')) == want:
             n = _number_of(recName, h)
@@ -416,10 +436,13 @@ def _num_text(n):
     return str(int(n)) if float(n).is_integer() else ('%g' % n)
 
 
-def link_label(side, myNo, nbrNo, has_above, mismatch=False):
+def link_label(side, myNo, nbrNo, has_above, mismatch=False, unlinked=False):
     """What the point links to: 'North 3 > 2', 'North 1 (start)' (lowest of its Side, with
-    points above it), 'North 1 (unlinked)' (alone on its Side)."""
+    points above it), 'North 1 (unlinked)' (alone on its Side), 'North 2 (no plane)' (its
+    Unlink box is ticked)."""
     name = '%s %s' % (side or '(no elevation)', _num_text(myNo))
+    if unlinked:
+        return name + ' (no plane)'
     if nbrNo is not None:
         text = '%s > %s' % (name, _num_text(nbrNo))
         return text + ' (profiles differ)' if mismatch else text
@@ -572,10 +595,15 @@ def draw_object():
 
     # ---- the plane runs back to the object below: same Side, next Point_No down.
     # A number equal to ours is skipped.
+    # An object with Unlink ticked draws no plane and is passed over by the others: the
+    # plane of the next one up goes back to the nearest linked point below.
+    unlinked = read_flag(recName, objH, UNLINK_FIELD)
     nbr = None
     nbrNo = -1
     has_above = False
-    for h, n in others:
+    for h, n in ([] if unlinked else others):
+        if read_flag(recName, h, UNLINK_FIELD):
+            continue
         if n < myNo and n > nbrNo:
             nbrNo = n
             nbr = h
@@ -634,7 +662,7 @@ def draw_object():
 
     # The link label, just outside the boundary (below the T's bar)
     draw_label(link_label(side_name(mySide), myNo, nbrNo if nbr is not None else None,
-                          has_above, mismatch),
+                          has_above, mismatch, unlinked),
                0, -1.5 * arm)
 
     # Redraw the rest of this Side (a plane above may have pointed at this object or at
@@ -700,7 +728,7 @@ LAYOUT = [
     ('Point', ['Side', 'Point_No', 'Description']),
     ('Profile', ['Profile', 'Height at Boundary', 'Allowable Height', 'Daylight Angle',
                  'Shelf', 'Slope 1 to Height', 'Slope 2 Angle', 'Dashed']),
-    ('Plane', ['Plane Class']),
+    ('Plane', ['Plane Class', 'Unlink']),
     ('About', ['Version']),
 ]
 LABELS = {'Side': 'Elevation', 'Point_No': 'Point No', 'Description': 'Description',
@@ -708,7 +736,7 @@ LABELS = {'Side': 'Elevation', 'Point_No': 'Point No', 'Description': 'Descripti
           'Allowable Height': 'Allowable Height', 'Daylight Angle': 'Daylight Angle (deg)',
           'Shelf': 'Shelf', 'Slope 1 to Height': 'Slope 1 to Height',
           'Slope 2 Angle': 'Slope 2 Angle (deg)', 'Dashed': 'Dashed',
-          'Plane Class': 'Plane Class', 'Version': 'Version'}
+          'Plane Class': 'Plane Class', 'Unlink': 'Unlink (no plane)', 'Version': 'Version'}
 READ_ONLY = ('Version',)
 
 WIDGET_BASE = 1100      # 1001 is Refresh Selected
@@ -717,7 +745,7 @@ HEADING_BASE = 2000
 # tick box, so the IDs after it stay where they were.
 WIDGET_IDS = ['Side', 'Point_No', 'Description', 'Profile', 'Height at Boundary',
               'Allowable Height', 'Daylight Angle', 'Shelf', 'Slope 1 to Height',
-              'Slope 2 Angle', 'Dashed', 'Plane Class', '', 'Version']
+              'Slope 2 Angle', 'Dashed', 'Plane Class', '', 'Version', 'Unlink']
 HEADING_IDS = ['Point', 'Profile', 'Plane', 'About']
 
 

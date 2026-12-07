@@ -92,11 +92,12 @@ Revisions are ordered by date on each sheet, so `#` and a Rev 1 after Rev C fall
 
 **Update Title Block...** (Object Info, on any revision) writes the sheet's revisions into the Title Block Border on that sheet.
 
-- One row per revision on the sheet, with its date, a description and a status: *new*, *date differs* or *in title block*. New ones and changed dates start ticked; untick a row to leave it out.
+- One row per revision on the sheet, with its date, a description and a status: *not in title block*, *date changed* or *in title block*. The first two start ticked; untick a row to leave it out.
 - **Description:** the title block's own if it already has that revision, otherwise the notes of every revision with that letter on the sheet, joined with "; ". Edit it to summarise.
-- **By:** one entry for the rows written, remembered for next time.
+- **By:** one entry for the rows written and the issue, remembered for next time.
 - A revision already in the title block is updated in place, a new one is added, and revisions only in the title block are kept. All are written latest first, as the Title Block Manager stores them.
-- **Set the title block's Numbering to Manual** (Title Block Manager > Document Options > Revision Data). On Auto-Increment the title block renumbers its revisions A, B, C itself, so a `#` would show as A. The dialog warns when it is on Auto.
+- **Issue Date:** tick **Add an Issue Date** to add an issue to the title block (its Issue Data) too. The Publish dialog's Issue Date column shows the latest issue, so the revised sheets can be sorted together when publishing. It starts ticked when a revision isn't in the title block or its date changed. **Same as the revision date** (ticked) uses the latest of those revisions' date; untick it to enter another. The **Description** is remembered for the next sheet. The title block numbers the issue itself. Running it again with the same date and description updates that issue rather than adding another.
+- **Set the title block's Numbering to Manual** (Title Block Manager > Document Options > Revision Data). On Auto-Increment the title block renumbers its revisions A, B, C itself, so a `#` would show as A. The dialog warns when it is on Auto and your revision numbers would change.
 
 ## Styles
 

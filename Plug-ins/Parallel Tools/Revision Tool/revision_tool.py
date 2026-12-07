@@ -26,8 +26,8 @@ import math
 
 import vs
 
-VERSION = '0.9.0'
-VERSION_DATE = '2026-11-17'
+VERSION = '0.10.0'
+VERSION_DATE = '2026-11-22'
 WEBSITE = 'github.com/itchyNZL/parallel-tools'
 TOOL_FOLDER = 'Revision Tool'
 
@@ -1856,6 +1856,108 @@ def tb_date(iso):
         return iso
 
 
+# Issues (Title Block Manager > Issue Data). The Publish dialog's Issue Date
+# column shows the latest one, so issuing the revised sheets marks them out
+# when publishing. Checked on A.24 of the office style, 2026-11-22:
+# - Title Block Issue Data-1, -2 ...: one per issue, -1 the latest. Fields
+#   Number, Date (dd/mm/yyyy), Note (Description), Approval (By), Recipients,
+#   Current Revision (the sheet's revision at the issue), __Count References
+#   ('1' for an issue added to one sheet)
+# - no all-in-one list record (unlike the revisions)
+# - the title block's own Current Issue Number, numbered by its Issue Mark
+#   (Letters: A, B ...; Numbers: 1, 2 ...)
+TB_ISSUE = 'Title Block Issue Data-%d'
+TB_ISSUE_FIELDS = ('Number', 'Date', 'Note', 'Approval', 'Recipients', 'Current Revision',
+                   '__Count References')
+
+
+def tb_read_issues(tb):
+    """(issues latest first as {field: value}, every field name seen)."""
+    names = _records_on(tb)
+    fields = list(TB_ISSUE_FIELDS)
+    issues = []
+    k = 1
+    while (TB_ISSUE % k) in names:
+        own = _format_fields(TB_ISSUE % k) or list(TB_ISSUE_FIELDS)
+        fields += [f for f in own if f not in fields]
+        issues.append({f: vs.GetRField(tb, TB_ISSUE % k, f) for f in own})
+        k += 1
+    return issues, fields
+
+
+def next_mark(cur, mark):
+    """The issue number after cur: B after A, AA after Z (Letters), 2 after 1
+    (Numbers). Blank cur starts at A or 1."""
+    cur = (cur or '').strip().upper()
+    letters = (mark or '').strip().lower().startswith('letter') if mark else cur.isalpha()
+    if not letters:
+        n = _whole(cur)
+        return '%d' % ((n if n is not None and n > 0 else 0) + 1)
+    if not cur.isalpha():
+        return 'A'
+    chars = list(cur)
+    i = len(chars) - 1
+    while i >= 0:
+        if chars[i] != 'Z':
+            chars[i] = chr(ord(chars[i]) + 1)
+            return ''.join(chars)
+        chars[i] = 'A'
+        i -= 1
+    return 'A' + ''.join(chars)
+
+
+def tb_add_issue(tb, date, note, by, current_rev):
+    """Add an issue to the title block as the Title Block Manager does: the
+    new one becomes -1 and the others move down one. An issue with the same
+    date and description as the latest is updated instead (Update Title
+    Block run twice). Returns the issue's number."""
+    issues, fields = tb_read_issues(tb)
+    prec = ''
+    try:
+        prec = vs.GetName(vs.GetParametricRecord(tb))
+    except Exception as e:
+        _log('issue: title block record', repr(e))
+    when = tb_date(date)
+    if issues and issues[0].get('Date', '') == when and issues[0].get('Note', '') == note:
+        issue = issues[0]
+    else:
+        cur = issues[0].get('Number', '') if issues else ''
+        mark = ''
+        if prec:
+            try:
+                cur = vs.GetRField(tb, prec, 'Current Issue Number') or cur
+                mark = vs.GetRField(tb, prec, 'Issue Mark')
+            except Exception as e:
+                _log('issue: number', repr(e))
+        issue = {f: '' for f in fields}
+        issue['Number'] = next_mark(cur if issues else '', mark)
+        issue['Date'] = when
+        issue['Note'] = note
+        issue['__Count References'] = '1'
+        issues.insert(0, issue)
+    issue['Approval'] = by
+    issue['Current Revision'] = current_rev
+    names = _records_on(tb)
+    for k, rec in enumerate(issues, 1):
+        name = TB_ISSUE % k
+        have = _format_fields(name)
+        for f in fields:
+            if f not in have:
+                vs.NewField(name, f, '', 4, 0)          # 4 = text
+        if name not in names:
+            vs.SetRecord(tb, name)
+        for f in fields:
+            vs.SetRField(tb, name, f, rec.get(f, ''))
+    if prec:
+        try:
+            vs.SetRField(tb, prec, 'Current Issue Number', issues[0]['Number'])
+        except Exception as e:
+            _log('current issue number', repr(e))
+    _log('issue', [(i.get('Number'), i.get('Date'), i.get('Note')) for i in issues])
+    vs.ResetObject(tb)
+    return issue['Number']
+
+
 def _rev_order(rev):
     """Sort key, oldest first: by date, then revision (B after A, AA after Z)."""
     d = iso_date(rev.get('Date', ''))
@@ -1879,36 +1981,56 @@ def sheet_summary(rec, sheet):
     return rows
 
 
-def title_block_dialog(sheet, rows, by, auto=False):
-    """rows: [(rev, date, description, status, ticked)]. Returns
-    ({rev: description} for the ticked rows, by) or None."""
+def title_block_dialog(sheet, rows, by, auto=False, issue=None):
+    """rows: [(rev, date, description, status, ticked)]. auto: show the
+    Auto-Increment note. issue: {'tick', 'date' (ISO), 'note'} for the Issue
+    Date group. Returns ({rev: description} for the ticked rows, by,
+    {'date', 'note'} or None for no issue) or None if cancelled. Two groups
+    (Ian's layout, 2026-11-22): Revisions, then Issue."""
+    issue = issue or {'tick': False, 'date': _today(), 'note': ''}
+    rev_date = issue['date']
+    shown = date_parts(rev_date) or date_parts(_today())
     dlg = vs.CreateLayout('Update Title Block: ' + sheet, False, 'Update', 'Cancel')
-    vs.CreateStaticText(dlg, 10, 'Tick the revisions to write to the title block on %s:' % sheet, -1)
+    vs.CreateGroupBox(dlg, 50, 'Revisions', True)
+    vs.CreateStaticText(dlg, 10, 'Tick to write to the title block:', -1)
     vs.CreateStaticText(dlg, 11, 'Rev', 6)
     vs.CreateStaticText(dlg, 12, 'Date', 11)
     vs.CreateStaticText(dlg, 13, 'Description', 50)
-    vs.CreateStaticText(dlg, 14, '', 16)
+    vs.CreateStaticText(dlg, 14, 'Status', 18)
     for i, (rev, date, desc, status, _tick) in enumerate(rows):
         vs.CreateCheckBox(dlg, 100 + i, rev)
         vs.CreateStaticText(dlg, 200 + i, tb_date(date), 11)
         vs.CreateEditText(dlg, 300 + i, desc, 50)
-        vs.CreateStaticText(dlg, 400 + i, status, 16)
+        vs.CreateStaticText(dlg, 400 + i, status, 18)
     vs.CreateStaticText(dlg, 20, 'By:', -1)
     vs.CreateEditText(dlg, 21, by, 8)
-    vs.CreateStaticText(dlg, 22, 'Revisions only in the title block are kept as they are.', -1)
+    vs.CreateStaticText(dlg, 22, 'Title block revisions not drawn on this sheet are kept.', -1)
     if auto:
-        vs.CreateStaticText(dlg, 23, 'This title block numbers revisions itself (Auto-Increment), so '
-                                     'it will renumber these A, B, C... To keep the revisions\' own '
-                                     'numbers (#, A ...): Title Block Manager > Document Options > '
+        vs.CreateStaticText(dlg, 23, 'This title block numbers its revisions itself (Auto-Increment), '
+                                     'so these will show as A, B, C... To keep their own numbers '
+                                     '(#, A ...): Title Block Manager > Document Options > '
                                      'Revision Data > Numbering: Manual.', 70)
+    # Issue Date: the Publish dialog's Issue Date column shows the latest issue
+    vs.CreateGroupBox(dlg, 60, 'Issue', True)
+    vs.CreateCheckBox(dlg, 30, 'Add an Issue Date')
+    vs.CreateStaticText(dlg, 39, 'Shows in the Publish dialog\'s Issue Date column, so the revised '
+                                 'sheets can be sorted together.', -1)
+    vs.CreateCheckBox(dlg, 38, 'Same as the revision date')
+    vs.CreateStaticText(dlg, 31, 'Date:', 12)          # as wide as Description:
+    vs.CreateEditText(dlg, 32, '%d' % shown[0], 4)
+    vs.CreatePullDownMenu(dlg, 33, 7)
+    vs.CreateEditText(dlg, 34, '%d' % shown[2], 6)
+    vs.CreateStaticText(dlg, 35, 'Description:', 12)
+    vs.CreateEditText(dlg, 36, issue['note'], 50)
 
-    vs.SetFirstLayoutItem(dlg, 10)
+    kLeftEdge, kShift = 3, 1
+    vs.SetFirstLayoutItem(dlg, 50)
+    vs.SetFirstGroupItem(dlg, 50, 10)
     vs.SetBelowItem(dlg, 10, 11, 0, 1)
     vs.SetRightItem(dlg, 11, 12, 0, 0)
     vs.SetRightItem(dlg, 12, 13, 0, 0)
     vs.SetRightItem(dlg, 13, 14, 0, 0)
     above = 11
-    kLeftEdge, kShift = 3, 1
     for i in range(len(rows)):
         vs.SetBelowItem(dlg, above, 100 + i, 0, 0)
         vs.SetRightItem(dlg, 100 + i, 200 + i, 0, 0)
@@ -1922,11 +2044,38 @@ def title_block_dialog(sheet, rows, by, auto=False):
             vs.AlignItemEdge(dlg, col + i, kLeftEdge, 700 + col // 100, kShift)
     vs.SetBelowItem(dlg, above, 20, 0, 1)
     vs.SetRightItem(dlg, 20, 21, 0, 0)
-    vs.SetBelowItem(dlg, 20, 22, 0, 0)
+    vs.SetRightItem(dlg, 21, 22, 1, 0)
     if auto:
-        vs.SetBelowItem(dlg, 22, 23, 0, 1)
+        vs.SetBelowItem(dlg, 20, 23, 0, 1)
+    vs.SetBelowItem(dlg, 50, 60, 0, 1)
+    vs.SetFirstGroupItem(dlg, 60, 30)
+    vs.SetBelowItem(dlg, 30, 39, 1, 0)
+    vs.SetBelowItem(dlg, 39, 38, 0, 0)
+    vs.SetBelowItem(dlg, 38, 31, 0, 0)
+    vs.SetRightItem(dlg, 31, 32, 0, 0)
+    vs.SetRightItem(dlg, 32, 33, 0, 0)
+    vs.SetRightItem(dlg, 33, 34, 0, 0)
+    vs.SetBelowItem(dlg, 31, 35, 0, 0)
+    vs.SetRightItem(dlg, 35, 36, 0, 0)
+    # both groups as wide as the wider one (edge 1 = right, mode 0 = resize)
+    vs.AlignItemEdge(dlg, 50, 1, 800, 0)
+    vs.AlignItemEdge(dlg, 60, 1, 800, 0)
 
     result = {}
+
+    def show_date(iso):
+        parts = date_parts(iso) or date_parts(_today())
+        vs.SetItemText(dlg, 32, '%d' % parts[0])
+        vs.SelectChoice(dlg, 33, parts[1] - 1, True)
+        vs.SetItemText(dlg, 34, '%d' % parts[2])
+
+    def issue_on():
+        on = vs.GetBooleanItem(dlg, 30)
+        same = vs.GetBooleanItem(dlg, 38)
+        for item in (38, 35, 36):
+            vs.EnableItem(dlg, item, on)
+        for item in (31, 32, 33, 34):
+            vs.EnableItem(dlg, item, on and not same)
 
     def handler(item, data):
         if item == 12255:
@@ -1934,15 +2083,47 @@ def title_block_dialog(sheet, rows, by, auto=False):
                 vs.SetBooleanItem(dlg, 100 + i, row[4])
                 vs.EnableItem(dlg, 400 + i, False)      # greyed: status only
             vs.EnableItem(dlg, 22, False)
+            for i, name in enumerate(MONTHS):
+                vs.AddChoice(dlg, 33, name, i)
+            vs.SelectChoice(dlg, 33, shown[1] - 1, True)
+            vs.SetBooleanItem(dlg, 30, issue['tick'])
+            vs.SetBooleanItem(dlg, 38, True)
+            issue_on()
+        elif item == 30:
+            issue_on()
+        elif item == 38:
+            if vs.GetBooleanItem(dlg, 38):
+                show_date(rev_date)
+            issue_on()
         elif item == 1:
             result['rows'] = {rows[i][0]: safe_text(vs.GetItemText(dlg, 300 + i).strip())
                               for i in range(len(rows)) if vs.GetBooleanItem(dlg, 100 + i)}
             result['by'] = safe_text(vs.GetItemText(dlg, 21).strip())
+            result['issue'] = None
+            if vs.GetBooleanItem(dlg, 30):
+                date = rev_date
+                if not vs.GetBooleanItem(dlg, 38):
+                    month = _choice_text(vs.GetSelectedChoiceInfo(dlg, 33, 0))
+                    date = compose_date(vs.GetItemText(dlg, 32), month,
+                                        vs.GetItemText(dlg, 34), rev_date)
+                result['issue'] = {'date': date,
+                                   'note': safe_text(vs.GetItemText(dlg, 36).strip())}
         return item
 
     if vs.RunLayoutDialog(dlg, handler) != 1 or 'rows' not in result:
         return None
-    return result['rows'], result['by']
+    return result['rows'], result['by'], result['issue']
+
+
+def renumbered(revs, mark):
+    """True if an Auto-Increment title block would show these revisions
+    (oldest first) under other numbers: anything but A, B, C ... (or 1, 2,
+    3 ... by its Revision Mark), such as # or a Rev 1 after Rev C."""
+    expect, cur = [], ''
+    for _r in revs:
+        cur = next_mark(cur, mark or 'Letters')
+        expect.append(cur)
+    return list(revs) != expect
 
 
 def update_title_block(h, rec):
@@ -1961,32 +2142,48 @@ def update_title_block(h, rec):
     tb = tbs[0]
     existing, fields = tb_read(tb)
     try:
-        auto = vs.GetRField(tb, vs.GetName(vs.GetParametricRecord(tb)),
-                            'Revision Increment').strip().lower() == 'auto'
+        prec = vs.GetName(vs.GetParametricRecord(tb))
+        auto = vs.GetRField(tb, prec, 'Revision Increment').strip().lower() == 'auto'
+        rev_mark = vs.GetRField(tb, prec, 'Revision Mark')
     except Exception:
-        auto = False
+        auto, rev_mark = False, ''
     in_tb = {clean_rev(r.get('Number', '')): r for r in existing}
     rows = []
     for rev, date, notes in sheet_summary(rec, sheet):
         old = in_tb.get(rev)
         if old is None:
-            rows.append((rev, date, notes, 'new', True))
+            rows.append((rev, date, notes, 'not in title block', True))
         elif iso_date(old.get('Date', '')) != date:
-            rows.append((rev, date, old.get('Note', '') or notes, 'date differs', True))
+            rows.append((rev, date, old.get('Note', '') or notes, 'date changed', True))
         else:
             rows.append((rev, date, old.get('Note', '') or notes, 'in title block', False))
     if not rows:
         vs.AlrtDialog('There are no revisions on %s.' % sheet)
         return
     prefs = load_prefs()
-    got = title_block_dialog(sheet, rows, prefs.get('TBBy', ''), auto)
+    # Issue: ticked when a revision is new or re-dated here; dated as the
+    # latest of those (revisions are dated as the issue, Ian 2026-11-22)
+    due = [r[1] for r in rows if r[4]]
+    issue_date = max(due or [r[1] for r in rows])
+    if not date_parts(issue_date):
+        issue_date = _today()
+    # The Auto-Increment note only when the numbers would change (# or a
+    # Rev 1 after Rev C); issues are numbered as the title block numbers them
+    auto = auto and renumbered([r[0] for r in rows], rev_mark)
+    got = title_block_dialog(sheet, rows, prefs.get('TBBy', ''), auto,
+                             {'tick': bool(due), 'date': issue_date,
+                              'note': prefs.get('TBIssueNote', '')})
     if got is None:
         return
-    chosen, by = got
-    if by != prefs.get('TBBy', ''):
-        prefs['TBBy'] = by
+    chosen, by, issue = got
+    changed = by != prefs.get('TBBy', '')
+    prefs['TBBy'] = by
+    if issue is not None and issue['note'] != prefs.get('TBIssueNote', ''):
+        prefs['TBIssueNote'] = issue['note']
+        changed = True
+    if changed:
         save_prefs(prefs)
-    if not chosen:
+    if not chosen and issue is None:
         return
     dates = {rev: date for rev, date, _d, _s, _t in rows}
     revs = list(existing)
@@ -2001,7 +2198,11 @@ def update_title_block(h, rec):
         old['Approval'] = by
     revs.sort(key=_rev_order, reverse=True)       # latest first
     _log('title block', sheet, [(r.get('Number'), r.get('Date')) for r in revs])
-    tb_write(tb, revs, fields)
+    if chosen:
+        tb_write(tb, revs, fields)
+    if issue is not None:
+        tb_add_issue(tb, issue['date'], issue['note'], by,
+                     revs[0].get('Number', '') if revs else '')
 
 
 # --------------------------------------------------------------------------
@@ -2748,7 +2949,7 @@ PREF_DEFAULTS = {
     'MarkerShape': 'Triangle', 'MarkerSize': MARKER_MM,
     'ShowLeader': True, 'Shoulder': 3.0, 'LeaderSetback': 0.0,
     'ShowDate': True, 'ShowNote': True, 'NoteWidth': 0.0,
-    'ClassTemplate': 'Revision-{Rev}', 'ShowLatest': float(SHOW_LATEST), 'TextLine': 'Date', 'NoteAlign': 'Auto', 'TBBy': '', 'Style': '', 'Rev': 'A',
+    'ClassTemplate': 'Revision-{Rev}', 'ShowLatest': float(SHOW_LATEST), 'TextLine': 'Date', 'NoteAlign': 'Auto', 'TBBy': '', 'TBIssueNote': '', 'Style': '', 'Rev': 'A',
     'DateFormat': DATE_FORMATS[0], 'FontName': '', 'FontSize': 0.0,
 }
 

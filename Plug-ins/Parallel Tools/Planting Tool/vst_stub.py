@@ -75,7 +75,13 @@ def _run():
             folder = os.path.dirname(tt.__file__)
             if folder not in sys.path:
                 sys.path.insert(0, folder)
-            tt = importlib.reload(tt)
+            try:
+                tt = importlib.reload(tt)
+            except Exception:
+                # Reload can break inside Vectorworks ("name 'sys' is not defined" in
+                # importlib, 2026-12-06): run the file into the loaded module instead
+                with open(tt.__file__, encoding='utf-8-sig') as fh:
+                    exec(compile(fh.read(), tt.__file__, 'exec'), tt.__dict__)
             tt._loaded_mtime = mtime
     tt.run_tool()
 

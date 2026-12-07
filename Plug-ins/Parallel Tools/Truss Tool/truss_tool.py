@@ -19,8 +19,8 @@ import re
 
 import vs
 
-VERSION = '0.15.3'
-VERSION_DATE = '2026-11-17'
+VERSION = '0.16.1'
+VERSION_DATE = '2026-12-06'
 AUTHOR = 'Ian Thrush / Parallel Architecture NZ'
 WEBSITE = 'github.com/itchyNZL/parallel-tools'
 TOOL_FOLDER = 'Truss Tool'
@@ -169,6 +169,30 @@ class Params:
         self.plan_display = self._str('PlanDisplay')
         self.outrigger_plan = self._str('OutriggerPlan')
         self.status = self._str('Status').strip()
+        # Gable End: Nogs is the spacing of the nog rows up the gable (0 = none).
+        self.nogs = max(0.0, self._num('Nogs')) if self.type == T_GABLE else 0.0
+        # Top chord depth that sets the roof line (Heel Height minimum): the
+        # trusses beside a flatwise gable, so the gable keeps their roof line.
+        self.heel_tc = self.tc
+        # Bearers stay Thickness wide (a flatwise gable is Top Chord thick).
+        self.bearer_w = self.thick
+        # Flatwise gable: members laid flat, so Thickness (45) is the depth of
+        # every member in elevation and Top Chord (90) the depth through.
+        self.flatwise = self._bool('Flatwise') and self.type == T_GABLE
+        if self.flatwise:
+            self.thick, self.tc = self.tc, self.thick
+            self.bc = self.web = self.tc
+        # Fly Rafter (1 Ply / 2 Ply) on a gable with outriggers: the gable stops
+        # at the wall line, and Overhang (and Overhang (R)) set the fly rafter
+        # foot at the fascia line of the trusses beside it.
+        fly = self._str('FlyRafter').strip()
+        digits = ''.join(ch for ch in fly if ch.isdigit())
+        self.fly_plies = int(digits) if (digits and self.type == T_GABLE and self.outriggers) else 0
+        self.roof_oh, self.roof_oh_r = self.overhang, self.overhang_r
+        if self.fly_plies:
+            self.overhang = self.overhang_r = 0.0
+            self.two_overhangs = False
+        self.id_prefix = self._str('IDPrefix').strip()
         self.class_templates = {
             'truss': self._str('ClassTruss'),
             'outrigger': self._str('ClassOutrigger'),
@@ -367,7 +391,8 @@ class Geometry:
         self.outriggers = []  # (profile, z1, z2), extruded perpendicular to truss
         self.bearers = []     # (profile, z1, z2), beside the truss
         self.plan_x = (0.0, 0.0)
-        self.plan_outriggers = []  # (x0, x1, y0, y1)
+        self.plan_outriggers = []  # (x0, x1, y0, y1), centre line across
+        self.plan_fly = []         # (x0, x1, y0, y1), centre line along the truss
 
     def add_pair(self, poly, L):
         """poly and its mirror image about the middle of span L."""
@@ -380,7 +405,7 @@ class Geometry:
 
 
 def heel_minimum(p):
-    depth = p.cove_gauge if p.type == T_COVE else p.tc
+    depth = p.cove_gauge if p.type == T_COVE else p.heel_tc
     return depth / math.cos(math.radians(p.pitch))
 
 
@@ -438,14 +463,21 @@ def build_dual(p):
         for x in left[1:] + right[1:-1]:
             if yu(x) - bc > 30 * mm:
                 g.add(web((x, bc), (x, yu(x)), p.web, bc, lines))
+        # Howe: from the top of each vertical down towards the apex.
         for a, b in zip(left[1:-1], left[2:]):
-            g.add(between(web((a, bc), (b, yu(b)), p.web, bc, lines), a + hw, b - hw))
-        for a, b in zip(right[:-2], right[1:-1]):
             g.add(between(web((b, bc), (a, yu(a)), p.web, bc, lines), a + hw, b - hw))
-    elif p.web_pattern.startswith('King'):
+        for a, b in zip(right[:-2], right[1:-1]):
+            g.add(between(web((a, bc), (b, yu(b)), p.web, bc, lines), a + hw, b - hw))
+    elif p.web_pattern.startswith(('King', '5')):
         g.add(web((xa, bc), apex, p.web, bc, lines))
-        g.add(between(web((xa, bc), qL, p.web, bc, lines), None, xa - hw))
-        g.add(between(web((xa, bc), qR, p.web, bc, lines), xa + hw, None))
+        five = p.web_pattern.startswith('5')
+        lo, hi = (qL[0] + hw, qR[0] - hw) if five else (None, None)
+        g.add(between(web((xa, bc), qL, p.web, bc, lines), lo, xa - hw))
+        g.add(between(web((xa, bc), qR, p.web, bc, lines), xa + hw, hi))
+        if five:
+            for x in (qL[0], qR[0]):
+                if yu(x) - bc > 30 * mm:
+                    g.add(web((x, bc), (x, yu(x)), p.web, bc, lines))
     else:  # 4 Web
         nL = (xa * 2.0 / 3.0, bc)
         nR = (L - (L - xa) * 2.0 / 3.0, bc)
@@ -462,7 +494,7 @@ def build_dual(p):
         sbR, botR = bearer_profile(p, True, HR, tR, cR, OH, L)
         for sb, on in ((sbL, b_left), (sbR, b_right)):
             if on and len(sb) >= 3:
-                g.bearers.append((sb, T / 2.0, T / 2.0 + p.thick))
+                g.bearers.append((sb, T / 2.0, T / 2.0 + p.bearer_w))
         if p.soffit_drop < 0:
             if right_tail_moves(p):
                 cut_tails(g, botL, L, 'left')     # the right: apply_right_overhang
@@ -536,7 +568,7 @@ def apply_right_overhang(p, g, t_r, h_r, c_r):
 
     g.members = [m for m in (move(m) for m in g.members) if len(m) >= 3]
     T = p.thick * p.plies
-    kept, z = [], (T / 2.0, T / 2.0 + p.thick)
+    kept, z = [], (T / 2.0, T / 2.0 + p.bearer_w)
     for b, z1, z2 in g.bearers:
         if min(x for x, _ in b) >= L - 1.0:
             z = (z1, z2)                       # the right-hand bearer: rebuilt below
@@ -582,6 +614,9 @@ class Frame:
         # Half truss only: top chord carries on past the high end post.
         self.HOH = p.high_overhang if p.type == T_HALF else 0.0
         self.drop = p.outrigger_gauge if (p.type == T_GABLE and p.outriggers) else 0.0
+        # Top of the top chord at the wall line: the roof line, or lower by the
+        # outrigger depth on a gable end with outriggers.
+        self.H_top = H - self.drop / c
         under_depth = (p.tc + self.drop) / c
         self.xc = min(p.cove_length or L / 4.0, L / 2.0 - 2 * p.web)    # vaulted cove length
 
@@ -668,7 +703,7 @@ def build(p):
 
     g.plan_x = (-f.OH, L + (f.HOH if f.half else f.OH))
     if not f.half:
-        apply_right_overhang(p, g, f.t, f.H, f.c)
+        apply_right_overhang(p, g, f.t, f.H_top, f.c)
     elif p.high_left:
         # half truss high end on the left: mirror everything
         g.members = [mirror_x(m, L / 2.0) for m in g.members]
@@ -691,10 +726,17 @@ def _top_chords(g, p, f):
         g.add_pair(chord(t, H, -OH, f.xj, p.cove_gauge / f.c), L)
         g.add_pair(chord(t, H, f.xj, L / 2.0, dv), L)
     elif p.type == T_GABLE and f.drop > 0:
-        # outriggers run over the top chord, which drops by their depth
-        g.add_pair(clip(chord(t, H - f.drop / f.c, 0.0, L / 2.0, dv), 0, 1, 0), L)
-        if OH > 0:
-            g.add_pair(chord(t, H, -OH, 0.0, dv), L)
+        # Outriggers run over the top chord, which drops by their depth, tail
+        # included (MiTek gable end raking verge). Until 0.15.4 the tail stayed
+        # at full height and stepped up at the wall line.
+        if OH > 0 and f.H_top - dv >= -0.01 * f.mm:
+            g.add_pair(chord(t, f.H_top, -OH, L / 2.0, dv), L)
+        else:
+            # A heel too low for the outrigger depth: inside the wall the chord
+            # is trimmed at the plate, and the tail carries on below it.
+            g.add_pair(clip(chord(t, f.H_top, 0.0, L / 2.0, dv), 0, 1, 0), L)
+            if OH > 0:
+                g.add_pair(chord(t, f.H_top, -OH, 0.0, dv), L)
     else:
         g.add_pair(chord(t, H, -OH, L / 2.0, dv), L)
 
@@ -760,7 +802,9 @@ def _vertical(p, f, x):
 
 
 def _webs_n(g, p, f, nodes):
-    """Verticals at the nodes, diagonals rising towards the centre."""
+    """Verticals at the nodes, diagonals from the top of each vertical down
+    to the foot of the next one towards the centre (Howe, as on fabricators'
+    girders: GitHub issue #12; until 0.16.0 they rose towards the centre)."""
     L, hw = f.L, p.web / 2.0
     for x in nodes:
         if f.yu(x) - f.bc_top > 30 * f.mm:
@@ -768,9 +812,9 @@ def _webs_n(g, p, f, nodes):
     for a, b in zip(nodes[:-1], nodes[1:]):
         mid = (a + b) / 2.0
         if mid < L / 2.0 - 1:
-            w = web((a, f.bc_top), (b, f.yu(b)), p.web, f.bc_top, f.lines)
-        elif mid > L / 2.0 + 1:
             w = web((b, f.bc_top), (a, f.yu(a)), p.web, f.bc_top, f.lines)
+        elif mid > L / 2.0 + 1:
+            w = web((a, f.bc_top), (b, f.yu(b)), p.web, f.bc_top, f.lines)
         else:
             continue
         g.add(between(w, a + hw, b - hw))
@@ -791,10 +835,16 @@ def _webs_rafter(g, p, f):
     L, bt = f.L, f.bc_top
     apex = (L / 2.0, f.yu(L / 2.0))
     quarter = (L / 4.0, f.yu(L / 4.0))
-    if p.type == T_RAFTER and p.web_pattern.startswith('King'):
+    if p.type == T_RAFTER and p.web_pattern.startswith(('King', '5')):
+        # King Post: king post and a strut from its foot to each quarter
+        # point. 5 Web (GitHub issue #13): a vertical at each quarter point too.
+        five = p.web_pattern.startswith('5')
+        hw = p.web / 2.0
         g.add(web((L / 2.0, bt), apex, p.web, bt, f.lines))
         strut = web((L / 2.0, bt), quarter, p.web, bt, f.lines)
-        g.add_pair(between(strut, None, L / 2.0 - p.web / 2.0), L)
+        g.add_pair(between(strut, L / 4.0 + hw if five else None, L / 2.0 - hw), L)
+        if five and f.yu(L / 4.0) - bt > 30 * f.mm:
+            g.add_pair(_vertical(p, f, L / 4.0), L)
     else:  # 4 Web: webs share the bottom node (plated joint), meet on the centreline
         n1 = (L / 3.0, bt)
         g.add_pair(between(web(n1, apex, p.web, bt, f.lines), None, L / 2.0), L)
@@ -867,9 +917,34 @@ def _webs_gable(g, p, f):
         while L / 2.0 - k * p.vert_ctr > p.web:
             xs += [L / 2.0 - k * p.vert_ctr, L / 2.0 + k * p.vert_ctr]
             k += 1
-    for x in xs:
-        if f.yu(x) - p.bc > 60 * f.mm:
-            g.add(_vertical(p, f, x))
+    studs = [x for x in xs if f.yu(x) - p.bc > 60 * f.mm]
+    for x in studs:
+        g.add(_vertical(p, f, x))
+    if p.nogs > 0:
+        _nogs(g, p, f, sorted(studs))
+
+
+def _nogs(g, p, f, studs):
+    """Gable End Nogs (GitHub issue #14): rows of nogs at Nogs spacing up
+    from the bottom chord, between the studs, the outer ones cut to the top
+    chord. Each row is centred on its height."""
+    L, hw, d, mm = f.L, p.web / 2.0, p.web, f.mm
+    faces = [(p.web, studs[0] - hw)] if studs else [(p.web, L - p.web)]
+    faces += [(a + hw, b - hw) for a, b in zip(studs[:-1], studs[1:])]
+    if studs:
+        faces.append((studs[-1] + hw, L - p.web))
+    top = f.yu(L / 2.0)
+    k = 1
+    while f.bc_top + k * p.nogs + d / 2.0 < top:
+        y = f.bc_top + k * p.nogs
+        for x0, x1 in faces:
+            if x1 - x0 < d:
+                continue
+            nog = clip_under(rect(x0, y - d / 2.0, x1, y + d / 2.0), f.lines)
+            if nog and max(x for x, _ in nog) - min(x for x, _ in nog) > 2 * d \
+                    and max(yy for _, yy in nog) - min(yy for _, yy in nog) > d - 0.5 * mm:
+                g.add(nog)
+        k += 1
 
 
 def _webs_half(g, p, f):
@@ -911,11 +986,11 @@ def _soffit_bearers(g, p, f):
     b_left = p.soffit_bearers
     b_right = False if f.half else p.bearer_right
     if (b_left or b_right) and f.OH > 0 and p.type != T_VALLEY:
-        sb, bottom = bearer_profile(p, False, f.H, f.t, f.c, f.OH, L)
+        sb, bottom = bearer_profile(p, False, f.H_top, f.t, f.c, f.OH, L)
         if p.type == T_GABLE and p.flip_outriggers:
-            z1, z2 = -T / 2.0 - p.thick, -T / 2.0
+            z1, z2 = -T / 2.0 - p.bearer_w, -T / 2.0
         else:
-            z1, z2 = T / 2.0, T / 2.0 + p.thick
+            z1, z2 = T / 2.0, T / 2.0 + p.bearer_w
         if len(sb) >= 3:
             if b_left:
                 g.bearers.append((sb, z1, z2))
@@ -931,33 +1006,81 @@ def _soffit_bearers(g, p, f):
     # top chord at the high wall, out to the end of the high overhang.
     if f.HOH > 0 and p.high_soffit:
         hb = f.H + f.t * L - p.tc / f.c - p.soffit_drop - p.soffit_gauge
-        g.bearers.append((rect(L, hb, L + f.HOH, hb + p.soffit_gauge), T / 2.0, T / 2.0 + p.thick))
+        g.bearers.append((rect(L, hb, L + f.HOH, hb + p.soffit_gauge), T / 2.0, T / 2.0 + p.bearer_w))
 
 
 def _gable_outriggers(g, p, f):
     """First outrigger over the outside wall, top one set back from the apex,
     evenly spaced between at no more than Outrigger Centre."""
     L, t, c, s = f.L, f.t, f.c, f.s
+    # A fly rafter sits on the outrigger ends, outside face at the Verge, and
+    # the outriggers stop at its inside face.
+    fw = p.fly_plies * 45 * f.mm
     if p.flip_outriggers:
-        z1, z2 = -p.dist_first, p.verge
-        py0, py1 = -p.verge, p.dist_first
+        z1, z2 = -p.dist_first, p.verge - fw
+        py0, py1 = -p.verge + fw, p.dist_first
     else:
-        z1, z2 = -p.verge, p.dist_first
-        py0, py1 = -p.dist_first, p.verge
-    w = p.thick
+        z1, z2 = -p.verge + fw, p.dist_first
+        py0, py1 = -p.dist_first, p.verge - fw
+    # Outriggers are 45 wide (on edge, MiTek Table 2) whatever the truss
+    # thickness: until 0.15.4 they took Thickness, so a flatwise gable set up
+    # with Thickness 90 had 90 wide outriggers.
+    w = min(p.thick, 45 * f.mm)
     dO = p.outrigger_gauge
     slope_len = (L / 2.0) / c
     s_top = slope_len - RIDGE_SETBACK * f.mm - w
     n = max(1, int(math.ceil(s_top / p.outrigger_ctr))) if s_top > 0 else 0
     positions = [i * s_top / n for i in range(n + 1)] if n else [0.0]
-    for sa in positions:
-        xa = sa * c
+    def outrigger(xa):
         xb = xa + w * c
         a, b = (xa, f.H + t * xa), (xb, f.H + t * xb)
-        prof = [a, b, (b[0] + dO * s, b[1] - dO * c), (a[0] + dO * s, a[1] - dO * c)]
+        return [a, b, (b[0] + dO * s, b[1] - dO * c), (a[0] + dO * s, a[1] - dO * c)], xb
+
+    for sa in positions:
+        xa = sa * c
+        prof, xb = outrigger(xa)
         g.outriggers.append((prof, z1, z2))
         g.outriggers.append((mirror_x(prof, L / 2.0), z1, z2))
         g.plan_outriggers += [(xa, xb, py0, py1), (L - xb, L - xa, py0, py1)]
+    if p.fly_plies:
+        _fly_rafter(g, p, f, fw, z1, z2, py0, py1)
+
+
+def _fly_rafter(g, p, f, fw, z1, z2, py0, py1):
+    """Fly Rafter (GitHub issue #15, MiTek gable end raking verge): 1 or 2
+    plies of 45 on the outrigger ends, top in the roof plane, at least 90 deep
+    and no shallower than the outriggers, its foot cut at the fascia line of
+    the trusses beside it (Overhang, Overhang (R)). The gable stops at the
+    wall line. At each eave an eave member carries the fly rafter foot back
+    to the first truss tail (Back Span)."""
+    L, t, c, mm = f.L, f.t, f.c, f.mm
+    depth = max(90 * mm, p.outrigger_gauge) / c
+    oh_l, oh_r = p.roof_oh, p.roof_oh_r
+    zo = p.verge if p.flip_outriggers else -p.verge      # outside face
+    left = chord(t, f.H, -oh_l, L / 2.0, depth)
+    right = chord(-t, f.H + t * L, L / 2.0, L + oh_r, depth)
+    for i in range(p.fly_plies):
+        if p.flip_outriggers:
+            za, zb = zo - (i + 1) * 45 * mm, zo - i * 45 * mm
+        else:
+            za, zb = zo + i * 45 * mm, zo + (i + 1) * 45 * mm
+        g.outriggers += [(left, za, zb), (right, za, zb)]
+    fy0, fy1 = (-p.verge, -p.verge + fw) if p.flip_outriggers else (p.verge - fw, p.verge)
+    g.plan_fly.append((-oh_l, L + oh_r, fy0, fy1))
+
+    # Eave member: plumb faces, the outside one on the fascia line (the fascia
+    # is fixed to it), top in the roof plane, as deep as the fly rafter.
+    w = 45 * mm
+    for oh, right_side in ((oh_l, False), (oh_r, True)):
+        if oh <= 0:
+            continue
+        member = chord(t, f.H, -oh, -oh + w, depth)
+        x0, x1 = -oh, -oh + w
+        if right_side:
+            member = mirror_x(member, L / 2.0)
+            x0, x1 = L - x1, L - x0
+        g.outriggers.append((member, z1, z2))
+        g.plan_outriggers.append((x0, x1, py0, py1))
 
 
 # --------------------------------------------------------------------------
@@ -1463,6 +1586,12 @@ def draw(p, g):
             else:
                 xm = (ox0 + ox1) / 2.0
                 pt.line((xm, oy0), (xm, oy1), 'outrigger')
+        for ox0, ox1, oy0, oy1 in g.plan_fly:
+            if omode == 'outline':
+                pt.poly(rect(ox0, oy0, ox1, oy1), 'outrigger')
+            else:
+                ym = (oy0 + oy1) / 2.0
+                pt.line((ox0, ym), (ox1, ym), 'outrigger')
 
     # ---- 3D ----
     # Each ply is its own extrude, so a girder reads as 2/90x45 in section.
@@ -1558,11 +1687,12 @@ def reset(h, rec):
             vs.SetParameterVisibility(h, name, True)
             vs.EnableParameter(h, name, True)
 
-    # ID = MiTek code + ID Number (e.g. TG1), filled in and greyed out.
+    # ID = ID Prefix + ID Number (e.g. GT1), filled in and greyed out. A blank
+    # ID Prefix uses the MiTek code (TG1); GitHub issue #16.
     num = p._str('IDNumber').strip()
     if num.endswith('.0'):
         num = num[:-2]
-    mark = ID_PREFIX.get(p.type, p.type) + num
+    mark = (p.id_prefix or ID_PREFIX.get(p.type, p.type)) + num
     if p._str('ID') != mark:
         p.set('ID', mark)
     set_ifc(h, p, mark)
@@ -1627,6 +1757,9 @@ SHOW_FOR = {
     'Overhang': tuple(t for t in CODES.values() if t != T_VALLEY),
     'SoffitBearerSides': tuple(t for t in CODES.values() if t not in (T_VALLEY, T_VSET)),
     'Flip': ASSEMBLIES + (T_GABLE,),
+    'Flatwise': (T_GABLE,),
+    'Nogs': (T_GABLE,),
+    'FlyRafter': (T_GABLE,),
     'WebCentres': (T_GIRDER, T_TRUNC_G, T_HIP, T_GABLE, T_VALLEY, T_VSET),
     'TrussSpacing': ASSEMBLIES,
     'HalfAssembly': ASSEMBLIES,
@@ -1643,7 +1776,7 @@ SHOW_FOR = {
 
 
 NEEDS_OUTRIGGERS = ('OutriggerGauge', 'OutriggerCentre', 'OverhangSoffit',
-                    'DistanceFirstTruss', 'OutriggerPlan', 'ClassOutrigger')
+                    'DistanceFirstTruss', 'OutriggerPlan', 'ClassOutrigger', 'FlyRafter')
 
 NEEDS_BEARERS = ('SoffitBearerGauge', 'SoffitDrop', 'ClassSoffit')
 
@@ -1688,7 +1821,7 @@ def greyed(p):
 # Indented one level further under the setting that controls them.
 DEPENDENT = ('PitchRight', 'HeelHeightRight', 'OverhangLeft', 'OverhangRight', 'HalfSide',
              'SoffitDrop', 'OutriggerCentre', 'OverhangSoffit', 'DistanceFirstTruss', 'OutriggerPlan',
-             'Setback', 'WebCentres', 'CeilingPitch', 'CoveLength', 'AtticWidth')
+             'Setback', 'WebCentres', 'CeilingPitch', 'CoveLength', 'AtticWidth', 'FlyRafter')
 
 
 # --------------------------------------------------------------------------
@@ -1705,15 +1838,15 @@ LAYOUT = [
     ('Truss', ['TrussType', 'LineLength', 'Pitch', 'TwoPitch', 'PitchRight', 'Elevation',
                'HeelHeight', 'HeelHeightRight', 'HeelOverride', 'Overhang', 'TwoOverhangs',
                'OverhangLeft', 'OverhangRight', 'WebPattern', 'HalfValley', 'HighEnd', 'Girder',
-               'TrussSpacing', 'Flip', 'HalfAssembly', 'HalfSide', 'CollarHeight', 'AutoOverride', 'Setback',
+               'TrussSpacing', 'Flip', 'Flatwise', 'Nogs', 'HalfAssembly', 'HalfSide', 'CollarHeight', 'AutoOverride', 'Setback',
                'WebCentres', 'CeilingPitch', 'CoveLength', 'AtticWidth']),
     ('Member Sizes', ['Thickness', 'TopChord', 'BottomChord', 'WebGauge', 'CoveGauge',
                       'SoffitBearerGauge', 'OutriggerGauge']),
     ('Soffit', ['SoffitBearerSides', 'SoffitDrop']),
     ('Outriggers', ['Outriggers', 'OutriggerCentre', 'OverhangSoffit', 'DistanceFirstTruss',
-                    'OutriggerPlan']),
+                    'FlyRafter', 'OutriggerPlan']),
     ('Display', ['PlanDisplay']),
-    ('ID & Classes', ['IDNumber', 'ID', 'Status', 'ClassTruss', 'ClassOutrigger', 'ClassSoffit',
+    ('ID & Classes', ['IDPrefix', 'IDNumber', 'ID', 'Status', 'ClassTruss', 'ClassOutrigger', 'ClassSoffit',
                       'ClassHip']),
     ('About', ['Version']),
 ]
@@ -1723,7 +1856,7 @@ LAYOUT = [
 # this stops the fields jumping sideways when the truss type changes.
 # Parameters not listed use their display name from the Plug-in Manager.
 LABELS = {
-    'TrussType': 'Truss Type', 'IDNumber': 'ID Number', 'ID': 'ID', 'Status': 'Status',
+    'TrussType': 'Truss Type', 'IDPrefix': 'ID Prefix', 'IDNumber': 'ID Number', 'ID': 'ID', 'Status': 'Status',
     'LineLength': 'Span', 'Pitch': 'Roof Pitch', 'TwoPitch': 'Two Pitches',
     'PitchRight': 'Pitch (Right)', 'Elevation': 'Elevation', 'HeelHeight': 'Heel Height',
     'HeelHeightRight': 'Heel (Right)', 'HeelOverride': 'Heel Override', 'Overhang': 'Overhang',
@@ -1733,7 +1866,8 @@ LABELS = {
     'HighEnd': 'High End', 'Girder': 'Girder',
     'Setback': 'Setback', 'TrussSpacing': 'Spacing', 'AutoOverride': 'Override Auto',
     'HalfAssembly': 'Half', 'HalfSide': 'Side', 'SoffitBearerSides': 'Bearers',
-    'Flip': 'Flip', 'WebCentres': 'Web Centres',
+    'Flip': 'Flip', 'Flatwise': 'Flatwise', 'Nogs': 'Nogs', 'FlyRafter': 'Fly Rafter',
+    'WebCentres': 'Web Centres',
     'CeilingPitch': 'Ceiling Pitch', 'CoveLength': 'Cove Length', 'CoveGauge': 'Cove Member',
     'AtticWidth': 'Attic Width', 'CollarHeight': 'Collar Height',
     'Thickness': 'Thickness', 'TopChord': 'Top Chord', 'BottomChord': 'Bottom Chord',
@@ -1767,6 +1901,7 @@ WIDGET_IDS = [
     'ClassOutrigger', 'ClassSoffit', 'ClassHip', 'Version', 'Author', 'Website', 'Notice',
     'HalfAssembly', 'HalfSide', 'TwoOverhangs', 'OverhangRight',
     'SoffitBearerSides', 'Flip', 'WebCentres', 'AutoOverride', 'OverhangLeft',
+    'Flatwise', 'Nogs', 'FlyRafter', 'IDPrefix',
 ]
 # ('Type Options', 'Geometry', 'Timber' and 'Classes' are no longer used; kept
 # so the other IDs do not move.)
@@ -2109,7 +2244,7 @@ TOOL_PULLDOWNS = (('Type:', 'TrussType', (
 TOOL_DEFAULTS = (
     ('Pitch', 'Roof Pitch', 'num'),
     ('Overhang', 'Overhang', 'num'),
-    ('WebPattern', 'Web Pattern', ('4 Web', 'King Post')),
+    ('WebPattern', 'Web Pattern', ('4 Web', 'King Post', '5 Web')),
     ('Girder', 'Girder', ('1 Ply', '2 Ply', '3 Ply')),
     ('PlanDisplay', 'Plan Display', ('Centre Line', 'Outline', 'None')),
     ('Status', 'Status', ('Proposed', 'Existing', 'Demolish')),

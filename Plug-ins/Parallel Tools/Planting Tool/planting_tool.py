@@ -27,8 +27,8 @@ import zlib
 
 import vs
 
-VERSION = '0.11.3'
-VERSION_DATE = '2026-11-17'
+VERSION = '0.12.0'
+VERSION_DATE = '2026-11-18'
 WEBSITE = 'github.com/itchyNZL/parallel-tools'
 TOOL_FOLDER = 'Planting Tool'
 
@@ -1996,7 +1996,7 @@ def plant_start(p, closed, centre, ring, spacing):
 # --------------------------------------------------------------------------
 
 LAYOUT = [
-    ('Planting', ['Shape', 'Width', 'Offset', 'KeepInside']),
+    ('Planting', ['PlantID', 'PlantName', 'Shape', 'Width', 'Offset', 'KeepInside']),
     ('Plants', ['PlantSpacing', 'PlantSize', 'PlantFit', 'Rows', 'Zigzag', 'RowSpacing',
                 'RowShift', 'KeepClear', 'PlantCount']),
     ('Edge', ['EdgeStyle', 'BillowSize', 'BillowHeight', 'Variability', 'BillowType', 'Seed']),
@@ -2019,7 +2019,7 @@ LABELS = {'Width': 'Width', 'Offset': 'Line Is', 'EdgeStyle': 'Edge',
           'KeepClear': 'Keep Clear of Class', 'Zigzag': 'Zigzag Offset',
           'KeepInside': 'Keep Inside Outline', 'PlantFit': 'Plant Fit',
           'RowSpacing': 'Row Spacing (% crs)', 'RowShift': 'Row Shift (% crs)',
-          'DrawnSize': 'Drawn Size'}
+          'DrawnSize': 'Drawn Size', 'PlantID': 'Plant ID', 'PlantName': 'Plant Name'}
 READ_ONLY = ('Version', 'PlantCount', 'DrawnSize')
 
 WIDGET_BASE = 1000
@@ -2030,7 +2030,8 @@ WIDGET_IDS = ['Width', 'Offset', 'EdgeStyle', 'BillowSize', 'BillowHeight', 'Var
               'ShowCentres', 'PlantSpacing', 'Rows', 'CentreStyle', 'CentreSize', 'PlantCount',
               'MarkerClass', 'FillStyle', 'PenSpacing', 'PenAngle', 'CrossHatch', 'PenOpacity',
               'Shape', 'PlantSize', 'Shadow', 'KeepClear', 'Zigzag', 'KeepInside',
-              'PlantFit', 'RowSpacing', 'RowShift', 'ShadowOffset', 'DrawnSize', 'ShadowAngle']
+              'PlantFit', 'RowSpacing', 'RowShift', 'ShadowOffset', 'DrawnSize', 'ShadowAngle',
+              'PlantID', 'PlantName']
 HEADING_IDS = ['Planting', 'Edge', 'About', 'Plants', 'Fill', 'Plant Centres']   # was Hedge
 
 
@@ -2073,7 +2074,8 @@ def init_layout():
     vs.SetObjPropVS(kObjXSupportsStyles, True)
 
 
-# Plug-in styles: a style is a kind of hedge (width, edge, fill, plants):
+# Plug-in styles: a style is a kind of hedge (plant ID and name, width, edge,
+# fill, plants):
 # STYLE_PARAMS By Style. Everything else (Line Is, Seed, the plant start,
 # the handles, the read-only fields) stays with each hedge (By Instance).
 # Set the first time a style is used; change it in Edit Style.
@@ -2082,7 +2084,7 @@ STYLE_PARAMS = ('Width', 'EdgeStyle', 'BillowSize', 'BillowHeight', 'Variability
                 'CentreSize', 'MarkerClass', 'FillStyle', 'PenSpacing', 'PenAngle',
                 'CrossHatch', 'PenOpacity', 'Shape', 'PlantSize', 'Shadow', 'KeepClear',
                 'Zigzag', 'KeepInside', 'PlantFit', 'RowSpacing', 'RowShift', 'ShadowOffset',
-                'ShadowAngle')
+                'ShadowAngle', 'PlantID', 'PlantName')
 kByInstance, kByStyle = 0, 1
 HANDLE_PARAMS = ('Width', 'PlantSpacing', 'PlantSize', 'RowSpacing', 'RowShift')
 

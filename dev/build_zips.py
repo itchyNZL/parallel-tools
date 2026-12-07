@@ -30,6 +30,7 @@ TOOLS = {
     'Planting Tool': ('planting_tool.py', 'Planting Tool.vso', 'Planting.vst'),
     'HTB Tool': ('htb_tool.py', 'HTB Tool.vso', 'HTB.vst'),
     'Truss Tool': ('truss_tool.py', 'Truss Tool.vso', 'Truss.vst'),
+    'Pile Tool': ('pile_tool.py', 'Pile Tool.vso', 'Pile.vst'),
 }
 
 

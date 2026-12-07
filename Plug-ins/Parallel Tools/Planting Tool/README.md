@@ -40,6 +40,8 @@ Object Info shows only the settings that apply: for example Width only along a l
 
 | Setting | What it does |
 |---|---|
+| Plant ID | The plant's code on the plan, such as `CM` or `P01`, for a data tag or a worksheet. Nothing is drawn from it. |
+| Plant Name | The plant's name, such as *Coprosma* 'Middlemore', for a data tag or a worksheet. |
 | Shape | **Band:** one billowed shape (see Edge). **Plants:** a rough circle at each plant. |
 | Width | How wide the hedge is along a line, with round ends. With Plants in one row there is no Width: the plant is the hedge's width. |
 | Line Is | The line is the hedge's **Centre**, or its **Left** or **Right** edge (looking along the line from the first click). |
@@ -112,7 +114,7 @@ Each writes its number into Object Info, and typing a number moves it. A control
 
 ## Styles
 
-Planting supports plug-in styles: make one for each kind of hedge or bed. A style holds Width, the edge, the fill and the plant settings. Line Is, Seed, the plant start and the read-only fields stay with each object.
+Planting supports plug-in styles: make one for each kind of hedge or bed. A style holds Plant ID and Plant Name, Width, the edge, the fill and the plant settings. Line Is, Seed, the plant start and the read-only fields stay with each object.
 
 ## Limits
 

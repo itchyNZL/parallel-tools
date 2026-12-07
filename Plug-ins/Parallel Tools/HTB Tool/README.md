@@ -7,7 +7,7 @@ By Ian Thrush / Parallel Architecture NZ. MIT licence, see [LICENSE.md](LICENSE.
 ## What it does
 
 - **One object per ground point.** Its height is measured up from its own Z, so set Z to the ground level there.
-- **Planes join up automatically.** Points on the same Elevation (North, East ...) link in number order, and a new point links up as soon as it is placed.
+- **Planes join up automatically.** Points on the same Elevation (North, East ...) and the same layer link in number order, and a new point links up as soon as it is placed.
 - **Three profiles:** Standard (height at boundary, then an angle), the Auckland Unitary Plan Alternative, or your own.
 - **Classes per elevation and per profile,** so an elevation, or one profile's planes, can be turned off on its own.
 
@@ -31,7 +31,7 @@ Object Info shows only the settings the Profile uses.
 
 | Setting | What it does |
 |---|---|
-| Elevation | Points on the same Elevation join up. |
+| Elevation | Points on the same Elevation join up, on the same layer: an existing and a proposed layer each have their own North 1, 2, 3 and never link to each other. |
 | Point No | The order along the Elevation: North 2 draws its plane back to North 1, North 3 back to North 2. The lowest number on an Elevation has no plane. Gaps are fine. 0 takes the next free number. |
 | Description | Notes only. |
 
@@ -65,6 +65,7 @@ Points joined by a plane should use the same Profile. Sizes are held in millimet
 | Setting | What it does |
 |---|---|
 | Plane Class | The class the planes go in. Blank follows the Profile: `Site-HTB-Plane Standard`, `Site-HTB-Plane Alternative` or `Site-HTB-Plane Custom`. A name of your own stays whatever the Profile. |
+| Unlink (no plane) | Tick to show just this point's boundary lines (the vertical and angled lines) with no plane to the point before it. The other points on the Elevation skip it: the next point up links back to the nearest point below that isn't unlinked. Tick it on every point to show the boundary in 3D with no planes. Its label reads `North 2 (no plane)`. |
 | Refresh Selected | Redraws the selected HTB points. |
 | Refresh All | Redraws every HTB point in the file. |
 

@@ -14,6 +14,7 @@ In daily use in our office.
 | **Planting Tool** | Hedges and planting beds as one 2D object: plants along a line or over an area, plant counts, fills, strokes and a shadow. |
 | **HTB Tool** | Height to Boundary: the recession plane from a boundary by height at boundary and daylight angle (Standard, Alternative or Custom profiles). Points on the same side link up into one plane. |
 | **Truss Tool** | Schematic timber roof trusses as one linear plug-in object, for documentation and visualisation: 14 truss types and assemblies. Terminology follows the MiTek NZ GANG-NAIL Residential Manual. |
+| **Pile Tool** | NZS 3604 timber piles as one point object each: set the bearer and ground levels at the pile, and the footing, pile length, checks, bracing units and fixing follow. Ordinary, braced, anchor and driven piles, braces drawn to the bearer and pile numbering. |
 
 Each tool has a README (how to use it and its settings) and a CHANGELOG.
 
@@ -34,6 +35,7 @@ Every tool comes as a pair: a drawing tool (`.vst`) that places the object, and 
 | **Planting** | Planting Tool | Line, Closed shape, Rectangle and Freehand modes; Style; spanner |
 | **HTB** | HTB Tool | Style; Elevation; spanner |
 | **Truss** | Truss Tool | Style; Type; spanner |
+| **Pile** | Pile Tool | Style; Type; spanner |
 
 The spanner sets the default settings for new objects.
 
@@ -41,7 +43,7 @@ No template, record or class set-up is needed: each tool makes the classes it us
 
 ### Example file
 
-[`parallel-tools examples v27.vwx`](parallel-tools%20examples%20v27.vwx), also on the [Releases](https://github.com/itchyNZL/parallel-tools/releases) page, has examples of each tool, a comment list worksheet and a data tag for HTB Tool, ready to copy into your own files. It is saved in Vectorworks 2027, so it won't open in 2026. Install the tools first, or the objects in it can't be edited.
+[`parallel-tools examples v27.vwx`](parallel-tools%20examples%20v27.vwx), also on the [Releases](https://github.com/itchyNZL/parallel-tools/releases) page, is a short guide to the tools. Each tool has its own design layer (01 Comment to 07 Pile) with drawn examples, numbered notes on what to try and the settings worth knowing; 00 Read Me lists them. Sheet Sht-1 shows revisions and the title block. It also has worksheets ready to copy into your own files: the comment list, the revision list and the pile schedule, plus a data tag for HTB Tool. It is saved in Vectorworks 2027, so it won't open in 2026. Install the tools first, or the objects in it can't be edited.
 
 ### Downloading
 
@@ -64,6 +66,7 @@ The tools were made for our own work in Auckland, in metric (millimetre) files, 
 - **Units:** sizes on the printed sheet (cloud scallops, break sizes, tag widths and so on) are set in millimetres, even in an imperial file. The tools convert to the file's units when they draw, so an imperial file should come out at the right size, but this hasn't been tested.
 - **HTB Tool:** the Standard profile works anywhere a rule is a height at the boundary then an angle, but the built-in Alternative profile is the Auckland Unitary Plan's.
 - **Truss Tool:** truss types and names follow the MiTek NZ GANG-NAIL Residential Manual, and the default timber thickness is 45 mm.
+- **Pile Tool:** footings, heights, bracing units and fixings follow NZS 3604:2011 section 6. It is a drawing aid, not a design: check each pile against the standard or your engineer.
 - **Dates:** Revision Tool shows dates day first (17/02/26); worksheets get ISO dates (2026-02-17).
 
 If you use them elsewhere, in imperial or under other rules, we'd like to hear how they work for you in [GitHub Issues](https://github.com/itchyNZL/parallel-tools/issues).
