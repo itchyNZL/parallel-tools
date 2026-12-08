@@ -34,8 +34,8 @@ import sys
 
 import vs
 
-VERSION = '0.11.0'
-VERSION_DATE = '2026-12-07'
+VERSION = '0.12.0'
+VERSION_DATE = '2026-12-08'
 WEBSITE = 'github.com/itchyNZL/parallel-tools'
 TOOL_FOLDER = 'Pile Tool'
 
@@ -511,6 +511,28 @@ def object_z(objH):
     return 0.0
 
 
+def absorb_z(recName, objH):
+    """A 3D move (Move 3D, Z in Object Info, a 3D placing) moves the pile: its Z is added
+    to Bearer and Ground and the object goes back to Z 0 (0.12.0, Ian: a pile placed below
+    the ground couldn't be moved up; until then the drawing was moved down by the object's
+    Z, so a 3D move did nothing). The fields are written only once the object is back at
+    Z 0, so if Vectorworks refused the move the heights can't creep up at every redraw."""
+    z = object_z(objH)
+    if abs(z) < 1e-6:
+        return
+    try:
+        vs.Move3DObj(objH, 0, 0, -z)
+    except Exception as e:
+        _log('absorb z move', repr(e))
+        return
+    if abs(object_z(objH)) > 1e-6:
+        _log('absorb z: object still at', object_z(objH))
+        return
+    for field in ('TopHeight', 'GroundHeight'):
+        set_field(recName, objH, field,
+                  '%g' % round(read_real(recName, objH, field) + z, 6))
+
+
 # --------------------------------------------------------------------------
 # Drawing
 # --------------------------------------------------------------------------
@@ -794,6 +816,7 @@ def draw_object():
         scale = 1.0
     paper = mm * (scale if scale and scale > 0 else 1.0)    # file units per printed mm
 
+    absorb_z(recName, objH)
     autofill(recName, objH, mm)
     fs = file_settings()
     _text.update(text_settings(recName, objH, fs))
@@ -901,7 +924,10 @@ def draw_object():
         braceClass = part_class(classSet, 'brace', phase)
         if brace is not None and not braceProblems:
             planClass = part_class(classSet, 'brace_plan', phase)
-            ensure_class(braceClass, hollow=True)
+            # The 3D brace's class is made filled in the braced pile's colour (0.12.0, Ian:
+            # it was made hollow from when plan drew the brace's outline in it; plan has had
+            # its own Brace Plan class since 0.5.x)
+            ensure_class(braceClass, CLASS_FILL.get(pileClass, EXISTING_FILL))
             ensure_class(planClass, hollow=True, dashed=True)
             # LOW and HIGH keep clear of this pile's label (and CHECK) and the other pile's
             avoid = []
@@ -1591,10 +1617,15 @@ def _polys_of(h):
 
 
 def heights_at(surfaces, points):
-    """For each (x, y) in points, the list of surface heights under it (absolute: the
-    surface's layer base added)."""
+    """For each (x, y) in points, the list of absolute surface heights under it.
+    GetPolyPt3D already gives a 3D polygon's Z with its layer's elevation in it (tried in
+    Vectorworks 2027 in HTB 0.6.0: a polygon drawn at -500 on a layer at -2700 reads -3200),
+    and so do the converted copies of other objects, which stay on the object's layer. So
+    the surface's layer base is not added (0.11.0 added it, putting heights out by the
+    surface layer's elevation); the callers take off only the pile's own layer base, as
+    GetSymLoc3D gives a pile's Z above its layer."""
     hits = [[] for _ in points]
-    for h, base in surfaces:
+    for h, _base in surfaces:
         near = [i for i, (x, y) in enumerate(points) if _bbox_has(h, x, y)]
         if not near:
             continue
@@ -1605,7 +1636,7 @@ def heights_at(surfaces, points):
                 for pts in polys:
                     z = plane_z_at(pts, x, y)
                     if z is not None:
-                        hits[i].append(base + z)
+                        hits[i].append(z)
         finally:
             if made:
                 try:

@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.6.2 (2026-12-08)
+
+- New: **Ground from Surface** button (Object Info, under Point): sets each selected point's Z to the ground under it, to the nearest 10 mm, then redraws its Elevation. Ground is a site model, mesh or 3D polygon on a visible layer; floors and slabs where there's nothing else ([#18](https://github.com/itchyNZL/parallel-tools/issues/18)).
+- New: **Ground on placing** in the tool's spanner: each new point drops onto the ground as it's placed.
+- New: **Ground RL** and **Ground RL (m)** fields for Data Tags and worksheets: the point's absolute height (its layer's elevation + Z), in mm and as metres to 2 decimals. Use `#HTB Tool#.#Ground RL m#` in a tag instead of `#IPZL#`, which is only the height above the layer. The examples file has a tag for each.
+- The plug-in object has two new parameters (`Ground RL`, `Ground RL m`): replace `HTB Tool.vso` as well as the code. Existing points fill them in at their next redraw (Tools > Utilities > Reset All Plug-ins).
+
 ## 0.5.4 (2026-11-23)
 
 - Fix: points on different layers linked to each other and shared numbers. Points now link and number only within their own layer ([#10](https://github.com/itchyNZL/parallel-tools/issues/10)).

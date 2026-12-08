@@ -18,7 +18,8 @@ pile, the brace, in 2D and 3D, all from two heights:
 Heights work like a wall's top and bottom bounds rather than with 3D handles (a point
 object's control points are plan only: the Plug-in Manager's Control Point type has X and Y,
 no Z, checked 2026-12-06; a structural member's 3D handles come from it
-being a built-in linear object). Top is an offset from the layer elevation. Ground is either
+being a built-in linear object). A 3D move is folded into both heights (0.12.0): the
+pile's Z is added to Top and Ground and the object goes back to Z 0. Top is an offset from the layer elevation. Ground is either
 typed, or taken from a surface below the pile: a site model, 3D polygon, roof face or
 floor. Taking it from a surface is a one-off button (the pile stores the height it found),
 because a pile is not told when the surface under it changes. The plan: duplicate the

@@ -26,6 +26,9 @@ A point object that marks one point on a site boundary and draws the daylight
 - Point_No 0, or a number another object on its Side already has (a copy or paste
   keeps the old number), takes the next free number up on its Side when it draws
 - Refresh Selected / Refresh All (Object Info) redraw the selected / every HTB object
+- Ground from Surface (Object Info) sets the selected points' Z from the site model, 3D
+  polygons or meshes under them (Ground on placing in the tool's spanner does it as each
+  point is placed); Ground RL shows a point's absolute height (layer elevation + Z)
 - sizes work in any file units (mm, m, inches): fixed sizes are held in mm and converted
 
 The .vso holds a short loader stub; all logic lives here.
@@ -35,8 +38,8 @@ import math
 
 import vs
 
-VERSION = '0.5.4'
-VERSION_DATE = '2026-11-23'
+VERSION = '0.6.2'
+VERSION_DATE = '2026-12-08'
 WEBSITE = 'github.com/itchyNZL/parallel-tools'
 TOOL_FOLDER = 'HTB Tool'
 
@@ -498,6 +501,7 @@ def draw_object():
     stamp = '%s (%s)' % (VERSION, VERSION_DATE)
     if read_str(recName, objH, 'Version') != stamp:
         vs.SetRField(objH, recName, 'Version', stamp)
+    write_ground_rl(recName, objH)
 
     mm = _mm()
     try:
@@ -721,11 +725,359 @@ def refresh(pluginName, selected_only):
 
 
 # --------------------------------------------------------------------------
+# Ground from Surface (from Pile Tool 0.11.0) and Ground RL
+# --------------------------------------------------------------------------
+# A point's height is its own Z. Ground from Surface sets Z once from what is drawn (a
+# point isn't told when the surface changes): the highest ground surface under the point's
+# insertion point. Ground surfaces are site models (DTM), 3D polygons and meshes; floors
+# and slabs only where none of those is under the point, so a deck or slab over the
+# boundary isn't taken for the ground while paving modelled as a slab still works. Roofs
+# and extrudes never count. Each surface is read as 3D polygons (ConvertTo3DPolys on a
+# copy of anything that isn't one), and the height of the polygon's plane at the point
+# is taken. A site model gives the surface its 3D display shows (existing or proposed).
+#
+# Ground RL: the point's absolute height (its layer's elevation + its Z), written at every
+# draw into the optional Ground RL parameter so a Data Tag can show it. Ground RL m is the
+# same height as text in metres to 2 decimals (10.20, -1.07), since a Data Tag's unit
+# format (#m_2_0#) works only on Vectorworks' own fields, not on a plug-in's.
+
+GROUND_RL_FIELD = 'Ground RL'
+GROUND_RL_M_FIELD = 'Ground RL m'
+GROUND_ROUND_MM = 10.0          # Ground from Surface rounds Z to this
+GROUND_FROM_ID = 3201           # Ground from Surface button
+
+T_POLY3D, T_GROUP, T_FLOOR, T_MESH, T_PIO = 25, 11, 38, 40, 86
+GROUND_TYPES = (T_POLY3D, T_MESH)
+GROUND_PIOS = ('site model', 'dtm')
+FALLBACK_TYPES = (T_FLOOR,)
+FALLBACK_PIOS = ('slab',)
+
+_fields_cache = {}
+
+
+def has_field(rec, name):
+    """Whether the plug-in's record has this parameter (asked once a session)."""
+    if rec not in _fields_cache:
+        names = set()
+        try:
+            fmt = vs.GetObject(rec)
+            names = {vs.GetFldName(fmt, i) for i in range(1, vs.NumFields(fmt) + 1)}
+        except Exception as e:
+            _log('fields', repr(e))
+        _fields_cache[rec] = names
+    return name in _fields_cache[rec]
+
+
+def _layer_base(layerH):
+    try:
+        r = vs.GetLayerElevation(layerH)
+        return float(r[0] if isinstance(r, (tuple, list)) else r)
+    except Exception:
+        return 0.0
+
+
+def _num_field(v):
+    return ('%.6f' % v).rstrip('0').rstrip('.') or '0'
+
+
+def metres_text(mm):
+    """A height in mm as metres to 2 decimals, never '-0.00'."""
+    m = round(mm / 1000.0, 2) + 0.0
+    return '%.2f' % (0.0 if m == 0 else m)
+
+
+def write_ground_rl(recName, objH):
+    """Ground RL = layer elevation + Z (mm), and Ground RL m (metres text), into
+    whichever of the two parameters the plug-in has."""
+    want = [f for f in (GROUND_RL_FIELD, GROUND_RL_M_FIELD) if has_field(recName, f)]
+    if not want:
+        return
+    try:
+        rl = _layer_base(vs.GetLayer(objH)) + float(vs.GetSymLoc3D(objH)[2])
+        for field in want:
+            txt = _num_field(rl) if field == GROUND_RL_FIELD else metres_text(rl)
+            if read_str(recName, objH, field) != txt:
+                vs.SetRField(objH, recName, field, txt)
+    except Exception as e:
+        _log('ground rl', repr(e))
+
+
+def _pio_name(h):
+    try:
+        rec = vs.GetParametricRecord(h)
+        return str(vs.GetName(rec)) if rec else ''
+    except Exception:
+        return ''
+
+
+def _visible_design_layers():
+    out = []
+    try:
+        lyr = vs.FLayer()
+    except Exception:
+        return out
+    while lyr:
+        try:
+            design = vs.GetObjectVariableInt(lyr, 154) == 1
+            shown = vs.GetLVis(lyr) != -1
+        except Exception:
+            design, shown = True, True
+        if design and shown:
+            out.append(lyr)
+        lyr = vs.NextLayer(lyr)
+    return out
+
+
+def _walk(h, out):
+    """Objects in a list, into groups (not into plug-in objects)."""
+    while h:
+        if vs.GetTypeN(h) == T_GROUP:
+            _walk(vs.FInGroup(h), out)
+        else:
+            out.append(h)
+        h = vs.NextObj(h)
+
+
+def _squash(s):
+    return ''.join(str(s or '').lower().split())
+
+
+def _class_shown(h):
+    try:
+        return vs.GetCVis(vs.GetClass(h)) != -1
+    except Exception:
+        return True
+
+
+def _surfaces(kinds, pios):
+    """(handle, layer base) of the visible objects of these types or plug-in names. Plug-in
+    names are compared without spaces ('Site Model' and 'sitemodel' alike)."""
+    out = []
+    want = [_squash(p) for p in pios]
+    for lyr in _visible_design_layers():
+        found = []
+        _walk(vs.FInLayer(lyr), found)
+        base = _layer_base(lyr)
+        for h in found:
+            t = vs.GetTypeN(h)
+            if t not in kinds and t != T_PIO:
+                continue
+            if not _class_shown(h):
+                continue
+            if t in kinds:
+                out.append((h, base))
+            else:
+                name = _squash(_pio_name(h))
+                if any(p in name for p in want):
+                    out.append((h, base))
+    return out
+
+
+def _bbox_has(h, x, y):
+    """A quick test that (x, y) may be over the object, before the exact one. GetBBox gives
+    the box as seen on screen, which in a 3D view isn't the plan, so the 3D centre and size
+    come first, generously."""
+    try:
+        c = vs.Get3DCntr(h)
+        cx, cy = (c[0][0], c[0][1]) if isinstance(c[0], (tuple, list)) else (c[0], c[1])
+        reach = max(float(v) for v in vs.Get3DInfo(h)[:3]) / 2.0
+        if reach > 0:
+            return abs(x - cx) <= reach + 1e-6 and abs(y - cy) <= reach + 1e-6
+    except Exception:
+        pass
+    try:
+        (x1, y1), (x2, y2) = vs.GetBBox(h)
+        return min(x1, x2) - 1e-6 <= x <= max(x1, x2) + 1e-6 and \
+            min(y1, y2) - 1e-6 <= y <= max(y1, y2) + 1e-6
+    except Exception:
+        return True
+
+
+def _poly3d_points(h):
+    pts = []
+    try:
+        for i in range(1, vs.GetVertNum(h) + 1):
+            pts.append(tuple(float(c) for c in vs.GetPolyPt3D(h, i - 1)[:3]))
+    except Exception:
+        return []
+    return pts
+
+
+def plane_z_at(pts, x, y):
+    """Height of a 3D polygon's plane at (x, y), or None if (x, y) isn't inside it in plan
+    (or it is vertical)."""
+    n = len(pts)
+    if n < 3:
+        return None
+    inside = False
+    j = n - 1
+    for i in range(n):
+        xi, yi = pts[i][0], pts[i][1]
+        xj, yj = pts[j][0], pts[j][1]
+        if (yi > y) != (yj > y) and x < (xj - xi) * (y - yi) / (yj - yi) + xi:
+            inside = not inside
+        j = i
+    if not inside:
+        return None
+    # Newell normal
+    nx = ny = nz = 0.0
+    for i in range(n):
+        a, b = pts[i], pts[(i + 1) % n]
+        nx += (a[1] - b[1]) * (a[2] + b[2])
+        ny += (a[2] - b[2]) * (a[0] + b[0])
+        nz += (a[0] - b[0]) * (a[1] + b[1])
+    size = math.sqrt(nx * nx + ny * ny + nz * nz)
+    if size < 1e-12 or abs(nz) / size < 1e-6:
+        return None
+    cx = sum(p[0] for p in pts) / n
+    cy = sum(p[1] for p in pts) / n
+    cz = sum(p[2] for p in pts) / n
+    return cz - (nx * (x - cx) + ny * (y - cy)) / nz
+
+
+def _polys_of(h):
+    """3D polygons of an object: its own points for a 3D polygon, else a converted copy
+    (returned so it can be deleted). ConvertTo3DPolys replaces the object it is given, so
+    it only ever gets a duplicate."""
+    if vs.GetTypeN(h) == T_POLY3D:
+        return [_poly3d_points(h)], None
+    dup = None
+    try:
+        dup = vs.HDuplicate(h, 0, 0)
+        made = vs.ConvertTo3DPolys(dup) if dup else None
+    except Exception as e:
+        _log('ConvertTo3DPolys', repr(e))
+        made = None
+    if not made:
+        if dup:
+            try:
+                vs.DelObject(dup)       # not converted: the copy is still there
+            except Exception:
+                pass
+        return [], None
+    if made == h:
+        return [], None
+    found = []
+    if vs.GetTypeN(made) == T_GROUP:
+        _walk(vs.FInGroup(made), found)
+    else:
+        found = [made]
+    return [_poly3d_points(p) for p in found if vs.GetTypeN(p) == T_POLY3D], made
+
+
+def heights_at(surfaces, points):
+    """For each (x, y) in points, the list of surface heights under it, absolute.
+    GetPolyPt3D gives a 3D polygon's points with its layer's elevation already in them
+    (tried in Vectorworks 2027: a polygon on a layer at -2700 drawn at 0 reads -2700),
+    while GetSymLoc3D gives a point object's Z above its own layer, so the layer base
+    isn't added here (Pile 0.11.0 adds it, which only works on layers at 0)."""
+    hits = [[] for _ in points]
+    for h, _base in surfaces:
+        near = [i for i, (x, y) in enumerate(points) if _bbox_has(h, x, y)]
+        if not near:
+            continue
+        polys, made = _polys_of(h)
+        try:
+            for i in near:
+                x, y = points[i]
+                for pts in polys:
+                    z = plane_z_at(pts, x, y)
+                    if z is not None:
+                        hits[i].append(z)
+        finally:
+            if made:
+                try:
+                    vs.DelObject(made)
+                except Exception:
+                    pass
+    return hits
+
+
+def ground_heights(points):
+    """For each (x, y), the absolute ground height under it, or None: the highest site
+    model, 3D polygon or mesh, else the highest floor or slab."""
+    out = heights_at(_surfaces(GROUND_TYPES, GROUND_PIOS), points)
+    result = [max(f) if f else None for f in out]
+    missing = [i for i, v in enumerate(result) if v is None]
+    if missing:
+        more = heights_at(_surfaces(FALLBACK_TYPES, FALLBACK_PIOS), [points[i] for i in missing])
+        for i, found in zip(missing, more):
+            if found:
+                result[i] = max(found)
+    return result
+
+
+def _point_xyz(h):
+    try:
+        x, y, z = vs.GetSymLoc3D(h)
+        return float(x), float(y), float(z)
+    except Exception:
+        return None
+
+
+def drop_to_ground(recName, handles, quiet=False):
+    """Z of each point set to the ground under it (to the nearest GROUND_ROUND_MM), then
+    every point on the Elevations they are on redrawn. Returns how many had no ground. An
+    alert says so unless quiet."""
+    pts = [(h, _point_xyz(h)) for h in handles]
+    pts = [(h, p) for h, p in pts if p]
+    if not pts:
+        return 0
+    found = ground_heights([(p[0], p[1]) for _h, p in pts])
+    mm = _mm()
+    missed, moved = 0, []
+    for (h, (_x, _y, z)), g in zip(pts, found):
+        if g is None:
+            missed += 1
+            continue
+        want = g - _layer_base(vs.GetLayer(h))
+        want = round(want / mm / GROUND_ROUND_MM) * GROUND_ROUND_MM * mm
+        if abs(want - z) > 1e-9:
+            try:
+                vs.Move3DObj(h, 0, 0, want - z)
+            except Exception as e:
+                _log('Move3DObj', repr(e))
+                missed += 1
+                continue
+        moved.append(h)
+    # Redraw each Elevation touched once: every point on it, so the planes from points that
+    # weren't moved follow too
+    seen = set()
+    _state['propagating'] = True
+    try:
+        for h in moved:
+            key = (vs.GetLayer(h), side_name(read_str(recName, h, 'Side')))
+            if key in seen:
+                continue
+            seen.add(key)
+            vs.ResetObject(h)
+            for o, _n in others_on_side(recName, key[1], h):
+                vs.ResetObject(o)
+    finally:
+        _state['propagating'] = False
+    if missed and not quiet:
+        n = len(pts)
+        vs.AlrtDialog('%s: %d of %d point%s had no ground under %s (a visible site model, '
+                      '3D polygon or mesh, or else a floor or slab), so %s left at %s height.'
+                      % (TOOL_FOLDER, missed, n, '' if n == 1 else 's',
+                         'it' if n == 1 else 'them', 'it was' if missed == 1 else 'they were',
+                         'its' if missed == 1 else 'their'))
+    return missed
+
+
+def ground_selected(pluginName):
+    sel = []
+    vs.ForEachObject(lambda h: sel.append(h),
+                     "((PON='%s') & (SEL=TRUE))" % pluginName.replace("'", "''"))
+    drop_to_ground(pluginName, sel)
+
+
+# --------------------------------------------------------------------------
 # Object Info palette layout (as the other tools: headings, labels, About)
 # --------------------------------------------------------------------------
 
 LAYOUT = [
-    ('Point', ['Side', 'Point_No', 'Description']),
+    ('Point', ['Side', 'Point_No', 'Description']),   # Ground RL fields: Data Tags only
     ('Profile', ['Profile', 'Height at Boundary', 'Allowable Height', 'Daylight Angle',
                  'Shelf', 'Slope 1 to Height', 'Slope 2 Angle', 'Dashed']),
     ('Plane', ['Plane Class', 'Unlink']),
@@ -736,8 +1088,9 @@ LABELS = {'Side': 'Elevation', 'Point_No': 'Point No', 'Description': 'Descripti
           'Allowable Height': 'Allowable Height', 'Daylight Angle': 'Daylight Angle (deg)',
           'Shelf': 'Shelf', 'Slope 1 to Height': 'Slope 1 to Height',
           'Slope 2 Angle': 'Slope 2 Angle (deg)', 'Dashed': 'Dashed',
-          'Plane Class': 'Plane Class', 'Unlink': 'Unlink (no plane)', 'Version': 'Version'}
-READ_ONLY = ('Version',)
+          'Plane Class': 'Plane Class', 'Unlink': 'Unlink (no plane)', 'Version': 'Version',
+          'Ground RL': 'Ground RL', 'Ground RL m': 'Ground RL (m)'}
+READ_ONLY = ('Version', 'Ground RL', 'Ground RL m')
 
 WIDGET_BASE = 1100      # 1001 is Refresh Selected
 HEADING_BASE = 2000
@@ -745,7 +1098,8 @@ HEADING_BASE = 2000
 # tick box, so the IDs after it stay where they were.
 WIDGET_IDS = ['Side', 'Point_No', 'Description', 'Profile', 'Height at Boundary',
               'Allowable Height', 'Daylight Angle', 'Shelf', 'Slope 1 to Height',
-              'Slope 2 Angle', 'Dashed', 'Plane Class', '', 'Version', 'Unlink']
+              'Slope 2 Angle', 'Dashed', 'Plane Class', '', 'Version', 'Unlink', 'Ground RL',
+              'Ground RL m']
 HEADING_IDS = ['Point', 'Profile', 'Plane', 'About']
 
 
@@ -767,6 +1121,9 @@ def init_layout():
         for wid, name in params:
             if vs.vsoAddParamWidget(wid, name, LABELS.get(name, '')):
                 vs.vsoWidgetSetIndLvl(wid, 1)
+        if heading == 'Point':
+            vs.vsoAddWidget(GROUND_FROM_ID, kWidgetButton, 'Ground from Surface')
+            vs.vsoWidgetSetIndLvl(GROUND_FROM_ID, 1)
         if heading == 'Plane':
             vs.vsoAddWidget(kRefreshID, kWidgetButton, 'Refresh Selected')
             vs.vsoWidgetSetIndLvl(kRefreshID, 1)
@@ -1074,6 +1431,8 @@ def run():
                 refresh(pluginName, True)
             elif theData == REFRESH_ALL_ID:
                 refresh(pluginName, False)
+            elif theData == GROUND_FROM_ID:
+                ground_selected(pluginName)
             elif theData == ABOUT_WEB_ID:
                 open_website()
             elif theData == ABOUT_UPDATE_ID:
@@ -1095,7 +1454,10 @@ TOOL_DEFAULTS = (
     ('Allowable Height', 'Allowable Height', 'num'),
     ('Daylight Angle', 'Daylight Angle', 'num'),
     ('Dashed', 'Dashed', ('True', 'False')),
+    ('Ground on Placing', 'Ground on placing', ('True', 'False')),
 )
+# Ground on Placing isn't a parameter: the tool reads it (tool_complete). styled_new's
+# SetRField of it onto a new point finds no such field and changes nothing
 
 
 def tool_complete(mode, pts, h):
@@ -1106,7 +1468,15 @@ def tool_complete(mode, pts, h):
     (x, y), rot = pts[0], 0.0
     if len(pts) >= 2:
         rot = math.degrees(math.atan2(pts[-1][1] - y, pts[-1][0] - x))
-    styled_new(new_point_object(x, y, rot))
+    obj = styled_new(new_point_object(x, y, rot))
+    # Ground on placing (spanner): straight onto the ground under the first click. No alert
+    # when there is none: the point stays at Z 0 as before
+    if obj and str(load_tool_prefs()['Defaults'].get('Ground on Placing', '')) == 'True':
+        try:
+            drop_to_ground(TOOL_OBJECT, [obj], quiet=True)
+        except Exception:
+            import traceback
+            _log(traceback.format_exc())
 
 
 # shared begin drawing-tool

@@ -9,7 +9,7 @@ Why it works the way it does: [DESIGN.md](DESIGN.md).
 ## What it does
 
 - **One object per pile,** because the ground is rarely flat under timber piles.
-- **Two heights, both above the layer elevation:** Bearer (the top of the pile, what the bearer sits on) and Ground (cleared ground level at the pile). The footing bottom is the ground less Footing Depth, the concrete is Footing Thickness up from there, the pile stands on 100 of concrete, and the pile length follows. Changing the ground leaves the bearer where it is.
+- **Two heights, both above the layer elevation:** Bearer (the top of the pile, what the bearer sits on) and Ground (cleared ground level at the pile). The footing bottom is the ground less Footing Depth, the concrete is Footing Thickness up from there, the pile stands on 100 of concrete, and the pile length follows. Changing the ground leaves the bearer where it is. Moving a pile in 3D (Move 3D, or Z in Object Info) moves both heights with it, and the pile goes back to Z 0.
 - **Pile types:** Ordinary, Braced, Anchor, Driven, Cantilever (driven). The type sets the class, the label, the footing thickness minimum, the height limits, the bracing units and the fixing.
 - **Checks:** a pile that breaks a rule shows CHECK beside it, and Checks in Object Info says why.
 - **Plan and 3D:** the pile filled, the footing outline, the label; in 3D the pile and footing, and a ground line round the pile when the footing is buried below the ground.
@@ -145,7 +145,7 @@ Made if the file hasn't got them, set to Use at Creation (a new pile class gets 
 | Braced piles | `Framing-{Phase}-Pile Braced` |
 | Anchor piles | `Framing-{Phase}-Pile Anchor` |
 | Footings | `Structural-{Phase}-Pile Footing`: made dashed (the file's own dash, or Vectorworks' ISO-02 Dashed brought in) |
-| Braces, 3D | `Framing-{Phase}-Brace` |
+| Braces, 3D | `Framing-{Phase}-Brace`: made filled in the braced pile's colour (an older file's hollow one: give it a fill by hand) |
 | Braces, plan line | `Framing-{Phase}-Brace Plan`: made dashed |
 | Label, brace arrow head | `Notes-Foundations` |
 | CHECK, guide lines, LOW / HIGH and the pile's Name | `Notes-Foundations Guides`: tick Non Plot so they show on screen only |
